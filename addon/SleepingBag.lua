@@ -77,19 +77,34 @@ function ns.GetSleepingBagIcon()
 	return icon or "Interface\\Icons\\INV_Misc_Bag_10"
 end
 
+local cachedBagID, cachedSlot, cachedItemInfo
+local lastCooldownReady
+local cooldownCheckPending = false
+
+function ns.InvalidateSleepingBagLocation()
+	cachedBagID, cachedSlot, cachedItemInfo = nil, nil, nil
+end
+
 local function findSleepingBag()
+	if cachedBagID ~= nil then
+		return cachedBagID or nil, cachedSlot, cachedItemInfo
+	end
 	if not C_Container or not C_Container.GetContainerNumSlots or not C_Container.GetContainerItemInfo then
 		return nil, nil, nil
 	end
+	local complete = true
 	for bagID = 0, NUM_BAG_SLOTS or 0 do
-		local slotCount = C_Container.GetContainerNumSlots(bagID) or 0
-		for slot = 1, slotCount do
+		local slotCount = C_Container.GetContainerNumSlots(bagID)
+		if not slotCount then complete = false end
+		for slot = 1, slotCount or 0 do
 			local itemInfo = C_Container.GetContainerItemInfo(bagID, slot)
 			if itemInfo and itemInfo.itemID == sleepingBagItemID then
+				cachedBagID, cachedSlot, cachedItemInfo = bagID, slot, itemInfo
 				return bagID, slot, itemInfo
 			end
 		end
 	end
+	if complete then cachedBagID = false end
 	return nil, nil, nil
 end
 
@@ -120,6 +135,32 @@ local function getSleepingBagCooldown(bagID, slot)
 	end
 	local remaining = math.max(0, startTime + duration - GetTime())
 	return remaining <= 0, remaining
+end
+
+local function canCheckCooldown()
+	if not ns.db or not ns.db.trackSleepingBagBuff or not (ns.db.chatAlerts or ns.db.screenAlerts)
+		or (UnitAffectingCombat and UnitAffectingCombat("player")) then return false end
+	local level = UnitLevel and UnitLevel("player")
+	return type(level) ~= "number" or level < 60
+end
+
+local function checkCooldownChange()
+	cooldownCheckPending = false
+	if not canCheckCooldown() then return end
+	local bagID, slot = findSleepingBag()
+	if bagID and getSleepingBagCooldown(bagID, slot) ~= lastCooldownReady then
+		ns.Scan()
+	end
+end
+
+function ns.ScheduleSleepingBagCooldownCheck()
+	if cooldownCheckPending or not canCheckCooldown() then return end
+	if C_Timer and C_Timer.After then
+		cooldownCheckPending = true
+		C_Timer.After(0.5, checkCooldownChange)
+	else
+		checkCooldownChange()
+	end
 end
 
 local function getWellRestedAura()
@@ -160,6 +201,7 @@ end
 function ns.GetSleepingBagStatus()
 	local bagID, slot, itemInfo = findSleepingBag()
 	local cooldownReady, cooldownRemaining = getSleepingBagCooldown(bagID, slot)
+	lastCooldownReady = cooldownReady
 	local aura, auraDataComplete = getWellRestedAura()
 	local stacks = aura and (aura.applications or aura.charges) or 0
 	if type(stacks) ~= "number" then
@@ -233,21 +275,24 @@ local function renderTimeline()
 	local stacks = timelineState.stacks
 	local progress
 	local remaining
-	local text
 	if stacks < 3 then
 		local totalDuration = (3 - stacks) * 60
 		progress = math.min(3, stacks + elapsed / 60)
 		remaining = math.max(0, totalDuration - elapsed)
-		local nextStack = math.min(60, remaining)
-		text = string.format("Well-Rested %d/3  |  Next stack %s  |  3/3 in %s",
-			stacks, formatTimelineTime(nextStack), formatTimelineTime(remaining))
 	else
 		remaining = math.max(0, 60 - elapsed)
 		progress = 3
-		text = string.format("Well-Rested 3/3  |  Refresh in %s", formatTimelineTime(remaining))
 	end
 	timelineFrame.progress:SetValue(progress)
-	timelineFrame.label:SetText(text)
+	local seconds = math.ceil(remaining)
+	if timelineState.displayedSeconds == seconds then return end
+	timelineState.displayedSeconds = seconds
+	if stacks < 3 then
+		timelineFrame.label:SetText(string.format("Well-Rested %d/3  |  Next stack %s  |  3/3 in %s",
+			stacks, formatTimelineTime(math.min(60, seconds)), formatTimelineTime(seconds)))
+	else
+		timelineFrame.label:SetText(string.format("Well-Rested 3/3  |  Refresh in %s", formatTimelineTime(seconds)))
+	end
 end
 
 local function createTimelineFrame()
@@ -290,7 +335,14 @@ local function createTimelineFrame()
 		frame.milestones[milestone] = { marker = marker, label = label }
 	end
 	frame:SetPoint("TOP", UIParent, "TOP", 0, -145)
-	frame:SetScript("OnUpdate", renderTimeline)
+	frame.timelineUpdateElapsed = 0
+	frame:SetScript("OnUpdate", function(self, elapsed)
+		self.timelineUpdateElapsed = self.timelineUpdateElapsed + elapsed
+		if self.timelineUpdateElapsed >= 0.25 then
+			self.timelineUpdateElapsed = 0
+			renderTimeline()
+		end
+	end)
 	frame:Hide()
 	ns.sleepingBagTimeline = frame
 	return frame
@@ -299,7 +351,7 @@ end
 function ns.UpdateSleepingBagTimeline(status, enabled)
 	if not enabled or not status or not status.auraComplete or not status.restSessionActive or not status.resting
 		or (UnitAffectingCombat and UnitAffectingCombat("player"))
-		or (IsFlying and IsFlying())
+		or (ns.IsPlayerFlying and ns.IsPlayerFlying())
 		or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then
 		if timelineFrame then
 			timelineFrame:Hide()
@@ -320,6 +372,10 @@ function ns.UpdateSleepingBagTimeline(status, enabled)
 	end
 	timelineFrame:Show()
 	renderTimeline()
+end
+
+function ns.IsSleepingBagRestActive()
+	return sleepingBagRestActive
 end
 
 function ns.InterruptSleepingBagRest()
@@ -357,7 +413,7 @@ function ns.ToggleSleepingBagTimeline()
 		return
 	end
 	if (UnitAffectingCombat and UnitAffectingCombat("player"))
-		or (IsFlying and IsFlying())
+		or (ns.IsPlayerFlying and ns.IsPlayerFlying())
 		or (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player")) then
 		ns.DebugPrint("Leave combat, flight, or death before starting the Sleeping Bag timeline.")
 		return
@@ -373,7 +429,7 @@ function ns.ToggleSleepingBagTimeline()
 	status.restSessionActive = true
 	local enabled = ns.db.screenAlerts
 		and not (UnitIsDeadOrGhost and UnitIsDeadOrGhost("player"))
-		and not (IsFlying and IsFlying())
+		and not (ns.IsPlayerFlying and ns.IsPlayerFlying())
 		and not (UnitAffectingCombat and UnitAffectingCombat("player"))
 	ns.UpdateSleepingBagTimeline(status, enabled)
 	ns.DebugPrint(string.format("Sleeping Bag timeline started at %d/3.", status.stacks))

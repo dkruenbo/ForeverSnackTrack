@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.0.16 - 2026-11-29
+
+### Player-facing
+
+- Reduced repeated bag and buff scans that may have contributed to CPU spikes. If you noticed stuttering, please retry the same activity and let us know whether it still happens.
+- Use the reminder's food icon in the AddOns list.
+- Hide on-screen reminders during flight paths as well as flying, and restore eligible alerts after landing.
+- Reserve ten Barbecued Buzzard Wings for Enticing Negolash by excluding them from the Eat action when ten or fewer are carried and the quest is active.
+
+### Technical
+
+- Clear stale item data without rescanning when an item is not carried, and verify slot identity before caching food stats. Skip cooldown checks in combat and at the level cap, including checks queued before suppression.
+- Invalidate buff status immediately on player aura changes, but rebuild the tooltip cache only on the next eligible scan.
+- Skip non-ASCII case substitutions for ASCII tooltip text. Prepare localized stat terms once and read food stats on first display rather than during inventory scans.
+- Skip Sleeping Bag status scans in combat and at level 60. Update the visible timeline bar at most four times per second from its frame timer and only format the label when its countdown changes.
+- Limit movement polling to active Sleeping Bag rest sessions. Ignore item-data notifications for items not in the last bag scan and batch relevant notifications into one refresh.
+- Reuse complete buff results on inventory refreshes when food has not been consumed and the best bonus is unchanged; retain aura-event, expiry, and periodic checks.
+- Skip bag cooldown events when Sleeping Bag tracking is off. When enabled, combine bursts, reuse the bag location until inventory changes, and rescan reminders only when its readiness changes.
+- Check `UnitOnTaxi` alongside `IsFlying` for alerts and the Sleeping Bag timeline.
+- Throttle Sleeping Bag timeline text and icon glow updates to reduce repeated per-frame UI work.
+- Add regressions for the reported Goblin Deviled Clams tooltip and quest-aware wing reservation.
+
 ## 1.0.15 - 2026-11-19
 
 ### Player-facing

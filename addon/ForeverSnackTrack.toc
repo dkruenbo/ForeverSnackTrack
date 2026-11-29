@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: Forever SnackTrack
+## IconTexture: Interface\Icons\INV_Misc_Food_15
 ## Notes: Reminds you when XP food is available and its buff is inactive.
 ## Author: Forever SnackTrack
-## Version: 1.0.15
+## Version: 1.0.16
 ## SavedVariables: ForeverSnackTrackDB, ForeverExpFoodDB
 ## SavedVariablesPerCharacter: ForeverSnackTrackCharDB
 

@@ -149,6 +149,11 @@ local function setup(settings, accountSettings, legacySettings)
 	function GetLocale() return settings and settings.locale or "enUS" end
 	function IsResting() return state.resting end
 	function IsFlying() return state.flying end
+	C_QuestLog = { IsOnQuest = function(questID) return questID == 619 and state.onWingQuest or false end }
+	function UnitOnTaxi(unit)
+		assert(unit == "player")
+		return state.onTaxi or false
+	end
 	function GetUnitSpeed(unit)
 		assert(unit == "player")
 		return state.speed
@@ -306,6 +311,197 @@ local function setup(settings, accountSettings, legacySettings)
 	end
 	state:event("ADDON_LOADED", "ForeverSnackTrack")
 	return ns, state
+end
+
+do
+	local ns, state = setup({ trackSleepingBagBuff = false, screenAlerts = false })
+	state.items = {}
+	NUM_BAG_SLOTS = 4
+	C_Container.GetContainerNumSlots = function() return 20 end
+	local scans, slots, cooldownReads = 0, 0, 0
+	local scan, itemInfo = ns.Scan, C_Container.GetContainerItemInfo
+	ns.Scan = function() scans = scans + 1; return scan() end
+	C_Container.GetContainerItemInfo = function(...)
+		slots = slots + 1
+		return itemInfo(...)
+	end
+	local ready = false
+	C_Container.GetContainerItemCooldown = function(bagID, slot)
+		local item = state.items[1]
+		if not item then return end
+		assert(bagID == item.bagID and slot == item.slot)
+		cooldownReads = cooldownReads + 1
+		return state.now, ready and 0 or 3600, 1
+	end
+	local function burst(expectedTimers, expectedScans, expectedReads)
+		local beforeScans, beforeSlots, beforeReads = scans, slots, cooldownReads
+		for eventIndex = 1, 20 do state:event("BAG_UPDATE_COOLDOWN") end
+		assert(#state.pendingTimers == expectedTimers)
+		state:runTimers()
+		assert(scans - beforeScans == expectedScans and slots == beforeSlots)
+		assert(cooldownReads - beforeReads == expectedReads)
+	end
+	state:event("PLAYER_LOGIN")
+	burst(0, 0, 0)
+	ns.db.trackSleepingBagBuff = true
+	ns.Scan()
+	burst(1, 0, 0)
+	state.items[1] = { bagID = 4, slot = 20, itemID = 211527, stackCount = 1 }
+	state.itemTypes[211527] = { 15, 0 }
+	state:event("BAG_UPDATE_DELAYED")
+	burst(1, 0, 1)
+	state.items[1].bagID, state.items[1].slot = 1, 3
+	state:event("BAG_UPDATE_DELAYED")
+	local chats = state.chats
+	ready = true
+	state:event("BAG_UPDATE_COOLDOWN")
+	state.combat = true
+	local beforeScans, beforeSlots, beforeReads = scans, slots, cooldownReads
+	state:runTimers()
+	assert(scans == beforeScans and slots == beforeSlots and cooldownReads == beforeReads)
+	burst(0, 0, 0)
+	state.combat, state.level = false, 60
+	burst(0, 0, 0)
+	state.level = 59
+	burst(1, 1, 2)
+	assert(state.chats == chats + 1 and ns.GetSleepingBagStatus().cooldownReady)
+	burst(1, 0, 1)
+	state.items = {}
+	state:event("BAG_UPDATE_DELAYED")
+	assert(not ns.GetSleepingBagStatus().bagPresent)
+	burst(1, 0, 0)
+end
+
+do
+	local ns, state = setup({ screenAlerts = false })
+	NUM_BAG_SLOTS = 4
+	C_Container.GetContainerNumSlots = function() return 20 end
+	state:event("PLAYER_LOGIN")
+	local slots, speedReads, hideCalls = 0, 0, 0
+	local itemInfo, hide = C_Container.GetContainerItemInfo, ns.HideScreenAlert
+	C_Container.GetContainerItemInfo = function(...)
+		slots = slots + 1
+		return itemInfo(...)
+	end
+	GetUnitSpeed = function() speedReads = speedReads + 1; return 0 end
+	ns.HideScreenAlert = function(...) hideCalls = hideCalls + 1; return hide(...) end
+	local auraReads = state.auraReads
+	for index = 1, 20 do state:event("GET_ITEM_INFO_RECEIVED", 9000 + index) end
+	assert(#state.pendingTimers == 0 and slots == 0 and state.auraReads == auraReads)
+	for index = 1, 20 do state:event("GET_ITEM_INFO_RECEIVED", 1) end
+	assert(#state.pendingTimers == 1 and slots == 0)
+	state:runTimers()
+	assert(slots == 100 and state.auraReads == auraReads)
+	state:event("BAG_UPDATE_DELAYED")
+	assert(slots == 200 and state.auraReads == auraReads)
+	state:event("UNIT_AURA", "player")
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads > auraReads)
+	state:runTimers()
+	for _, tracking in ipairs({ false, true }) do
+		ns.db.trackSleepingBagBuff = tracking
+		state.flying = false
+		state:runTicker(0.25)
+		local beforeSlots, beforeAuras, beforeHides = slots, state.auraReads, hideCalls
+		for tick = 1, 240 do state:runTicker(0.25) end
+		state.flying = true
+		for tick = 1, 240 do state:runTicker(0.25) end
+		assert(speedReads == 0 and hideCalls == beforeHides and slots == beforeSlots and state.auraReads == beforeAuras)
+	end
+end
+
+do
+	local ns, state = setup({ trackSleepingBagBuff = true })
+	state.level = 60
+	ns.Scan()
+	state.level, state.combat = 59, true
+	ns.Scan()
+	assert(not state.playerAuraReads and state.bagReads == 0)
+	state.combat, state.resting = false, true
+	ns.ToggleSleepingBagTimeline()
+	local timeline = assert(ns.sleepingBagTimeline)
+	local labels, bars = 0, 0
+	timeline.label.SetText = function() labels = labels + 1 end
+	timeline.progress.SetValue = function() bars = bars + 1 end
+	for tick = 1, 16 do
+		state.now = state.now + 0.0625
+		timeline.scripts.OnUpdate(timeline, 0.0625)
+	end
+	assert(bars == 4 and labels == 1)
+end
+
+do
+	local ns, state = setup()
+	local original = state.items[1]
+	state.foodTooltips[1] = { lines = { { leftText = "Bread" }, { leftText = "Use: Restores health" } } }
+	ns.Scan()
+	assert(#ns.GetAvailableFoods() == 0)
+	state.items = {}
+	state:event("BAG_UPDATE_DELAYED")
+	state.foodTooltips[1] = nil
+	state:event("GET_ITEM_INFO_RECEIVED", 1, true)
+	assert(#state.pendingTimers == 0)
+	state.items = { original }
+	state:event("BAG_UPDATE_DELAYED")
+	local food = assert(ns.GetAvailableFoods()[1])
+	state.statLinesByItem[1], state.statLinesByItem[2] = { "+6 Strength" }, { "+9 Agility" }
+	original.itemID = 2
+	local reads = state.bagReads
+	assert(ns.GetFoodStats(food) == nil and state.bagReads == reads)
+	original.itemID = 1
+	assert(ns.GetFoodStats(food)[1] == "+6 Str")
+end
+
+do
+	local ns, state = setup({ buffExpiryWarningMinutes = 0 })
+	state.items[1].stackCount = 3
+	state.buff, state.auraExpirationTime = "Increases experience from kills by 3%", state.now + 30
+	ns.Scan()
+	assert(ns.alertFrame:IsShown())
+	local reads = state.auraReads
+	state.items[1].stackCount = 4
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads == reads and ns.alertFrame:IsShown())
+	state.items[1].stackCount = 3
+	state.buff = "Increases experience from kills by 5%"
+	state:event("UNIT_AURA", "player")
+	state:event("BAG_UPDATE_DELAYED")
+	assert(#state.pendingTimers == 1 and state.auraReads > reads and not ns.alertFrame:IsShown())
+	state:runTimers()
+	reads = state.auraReads
+	state.items[2] = { bagID = 0, slot = 2, itemID = 2, stackCount = 1 }
+	state.foodsByItem[2] = "Increases experience from kills by 10%"
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads > reads and ns.alertFrame:IsShown())
+end
+
+do
+	local ns, state = setup({ buffExpiryWarningMinutes = 0 })
+	state.buff, state.auraExpirationTime = state.food, state.now + 3
+	ns.Scan()
+	local reads = state.auraReads
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads == reads and state.chats == 0)
+	state.now, state.buff = state.auraExpirationTime, nil
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads > reads and state.chats == 1 and ns.alertFrame:IsShown())
+end
+
+do
+	local ns, state = setup({ buffExpiryWarningMinutes = 0 })
+	state.auras = {
+		{ spellId = 1, name = "Well Fed", expirationTime = state.now + 30 },
+		{ spellId = 2, name = "Loading" },
+	}
+	state.buffTooltips[1] = { lines = { { leftText = "Well Fed" }, { leftText = state.food } } }
+	ns.Scan()
+	local reads, tooltips = state.auraReads, state.buffReads
+	state.buffTooltips[2] = { lines = { { leftText = "Loading" }, { leftText = "Increases armor by 5" } } }
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads > reads and state.buffReads == tooltips + 1 and state.chats == 0)
+	reads = state.auraReads
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.auraReads == reads)
 end
 
 local accountColor = { r = 0.2, g = 0.3, b = 0.4 }
@@ -483,7 +679,12 @@ local debugNs, debugState = setup()
 debugState.statLinesByItem[1] = { "Increases your Strength by 6" }
 debugNs.DebugStatus()
 local debugFoods = debugNs.GetAvailableFoods()
-assert(#debugFoods == 1 and debugFoods[1].stats[1] == "+6 Str")
+do
+	local reads = debugState.bagReads
+	assert(#debugFoods == 1 and debugNs.GetFoodStats(debugFoods[1])[1] == "+6 Str")
+	assert(debugState.bagReads == reads + 1)
+	assert(debugNs.GetFoodStats(debugFoods[1])[1] == "+6 Str" and debugState.bagReads == reads + 1)
+end
 local debugNegativeNs, debugNegativeState = setup()
 debugNegativeState.foodTooltips[1] = { lines = {
 	{ leftText = "Bread" }, { leftText = "Food" }, { leftText = "Use: Restores 20 health" },
@@ -550,6 +751,92 @@ ns.Scan()
 assert(state.chats == 1 and state.bagReads == 2)
 
 ns, state = setup()
+state.itemNames[1] = "Goblin Deviled Clams"
+state.foodTooltips[1] = { lines = {
+	{ leftText = "Goblin Deviled Clams" },
+	{ leftText = "Use: Restores 530 health over 24 sec. Must remain seated while eating. If you spend at least 10 sec eating, you will become well fed and gain 5 Stamina for 15 min. Additionally, experience gained from kills is increased by 5%. (1 Sec Cooldown)" },
+} }
+ns.Scan()
+assert(ns.GetAvailableFoods()[1].bonusPercent == 5)
+assert(ns.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Goblin Deviled Clams")
+
+ns, state = setup()
+state.items = {
+	{ bagID = 0, slot = 1, itemID = 4457, stackCount = 10 },
+	{ bagID = 0, slot = 2, itemID = 2, stackCount = 1 },
+}
+state.itemNames[4457] = "Barbecued Buzzard Wing"
+state.itemNames[2] = "Zesty Food"
+state.onWingQuest = true
+ns.Scan()
+assert(ns.GetAvailableFoods()[1].itemID == 4457)
+assert(ns.GetUsableFoods()[1].itemID == 2)
+assert(ns.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Zesty Food")
+ns.alertFrame.eatDropdownButton.scripts.OnClick()
+assert(#state.menuEntries == 1 and state.menuEntries[1].text:find("Zesty Food", 1, true))
+ns.db.selectedFoodItemID = 4457
+ns.RefreshSelectedFood()
+assert(ns.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Zesty Food")
+
+ns, state = setup()
+state.items = {
+	{ bagID = 0, slot = 1, itemID = 4457, stackCount = 10 },
+	{ bagID = 0, slot = 2, itemID = 2, stackCount = 1 },
+}
+state.itemNames[4457] = "Barbecued Buzzard Wing"
+state.itemNames[2] = "Zesty Food"
+state.foodsByItem[4457] = "Increases experience from kills by 10%"
+ns.Scan()
+assert(ns.GetAvailableFoods()[1].itemID == 4457)
+
+ns, state = setup()
+state.items = { { bagID = 0, slot = 1, itemID = 4457, stackCount = 10 } }
+state.itemNames[4457] = "Barbecued Buzzard Wing"
+ns.Scan()
+assert(ns.GetAvailableFoods()[1].itemID == 4457)
+assert(ns.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Barbecued Buzzard Wing")
+state.items[2] = { bagID = 0, slot = 2, itemID = 2, stackCount = 1 }
+state.itemNames[2] = "Zesty Food"
+state.onWingQuest = true
+state:event("BAG_UPDATE_DELAYED")
+assert(ns.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Zesty Food")
+
+do
+	local questNs, questState = setup({ selectedFoodItemID = 4457 })
+	questState.items = {
+		{ bagID = 0, slot = 1, itemID = 4457, stackCount = 6 },
+		{ bagID = 0, slot = 2, itemID = 4457, stackCount = 5 },
+	}
+	questState.itemNames[4457] = "Barbecued Buzzard Wing"
+	questState.onWingQuest = true
+	questNs.Scan()
+	assert(questNs.GetAvailableFoods()[1].count == 11)
+	assert(questNs.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Barbecued Buzzard Wing")
+	questState.items[2].stackCount = 4
+	questState:event("BAG_UPDATE_DELAYED")
+	assert(questNs.GetAvailableFoods()[1].count == 10 and #questNs.GetUsableFoods() == 0)
+	assert(questNs.GetFoodSupply().count == 10)
+	assert(not questNs.alertFrame.eatButton:IsShown())
+	assert(questNs.alertFrame.eatButton:GetAttribute("macrotext1") == nil)
+	assert(questNs.db.selectedFoodItemID == 4457)
+	questState.onWingQuest = false
+	questState:event("QUEST_LOG_UPDATE")
+	assert(questNs.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Barbecued Buzzard Wing")
+	questState.onWingQuest = true
+	questState:event("QUEST_LOG_UPDATE")
+	assert(questNs.alertFrame.eatButton:GetAttribute("macrotext1") == nil)
+	questState.onWingQuest = false
+	questState.combat = true
+	questState:event("QUEST_LOG_UPDATE")
+	questState.combat = false
+	questState:event("PLAYER_REGEN_ENABLED")
+	assert(questNs.alertFrame.eatButton:GetAttribute("macrotext1") == "/use Barbecued Buzzard Wing")
+	C_QuestLog = nil
+	questNs.RefreshSelectedFood()
+	assert(questNs.alertFrame.eatButton:GetAttribute("macrotext1") == nil)
+end
+
+ns, state = setup()
 state.items = {
 	{ bagID = 0, slot = 1, itemID = 1, stackCount = 1 },
 	{ bagID = 0, slot = 2, itemID = 2, stackCount = 1 },
@@ -611,6 +898,7 @@ state.foodTooltips[1] = { lines = {
 ns.Scan()
 assert(state.chats == 1 and state.bagReads == 1)
 state:event("GET_ITEM_INFO_RECEIVED", 1)
+state:runTimers()
 assert(state.chats == 2 and state.bagReads == 2)
 
 ns, state = setup({ lowFoodThreshold = 1, screenMessage = "Custom screen alert" })
@@ -747,7 +1035,7 @@ do
 	restrictedState.combat = false
 	restrictedState.auras = {}
 	restrictedState.items = { restrictedState.items[1] }
-	restrictedNs.Scan()
+	restrictedState:event("BAG_UPDATE_DELAYED")
 	assert(restrictedState.auraReads == 0 and restrictedState.chats == 0)
 	C_Secrets = nil
 	restrictedNs.Scan()
@@ -970,6 +1258,10 @@ state.flying = true
 ns.Scan()
 assert(not ns.sleepingBagTimeline:IsShown())
 state.flying = false
+state.onTaxi = true
+ns.UpdateSleepingBagTimeline({ auraComplete = true, restSessionActive = true, resting = true, stacks = 1 }, true)
+assert(not ns.sleepingBagTimeline:IsShown())
+state.onTaxi = false
 state.dead = true
 ns.Scan()
 assert(not ns.sleepingBagTimeline:IsShown())
@@ -1076,6 +1368,7 @@ assert(state.chats == 0)
 state.classID, state.subclassID = 0, 5
 state.food = "Increases experience from kills by 5%"
 state:event("GET_ITEM_INFO_RECEIVED", 1)
+state:runTimers()
 assert(state.chats == 1)
 state.empty, state.buff = true, "Increases experience from kills by 5%"
 state:event("BAG_UPDATE_DELAYED")
@@ -1391,6 +1684,14 @@ assert(not flightFrame:IsShown() and state.chats == 1)
 state.flying = false
 state:runTicker(0.25)
 assert(flightFrame:IsShown() and state.chats == 1)
+state.onTaxi = true
+state:runTicker(0.25)
+assert(not flightFrame:IsShown() and state.chats == 1)
+ns.Scan()
+assert(not flightFrame:IsShown() and state.chats == 1)
+state.onTaxi = false
+state:runTicker(0.25)
+assert(flightFrame:IsShown() and state.chats == 1)
 
 ns, state = setup({ screenIconMode = true, screenDuration = 5 })
 local originalHook = hooksecurefunc
@@ -1413,6 +1714,8 @@ pairs = function(value)
 	return originalPairs(value)
 end
 C_Container.GetContainerItemInfo = function() error("Alert updates must not read bag items") end
+ns.alertFrame.glowPhase = 0
+ns.alertFrame.glowUpdateElapsed = 0
 ns.alertFrame.scripts.OnUpdate(ns.alertFrame, 0.6)
 assert(math.abs(ns.alertFrame.iconGlow.alpha - 0.25) < 0.001)
 ns.alertFrame.scripts.OnUpdate(ns.alertFrame, 0.6)
@@ -1533,6 +1836,7 @@ for _, iconMode in ipairs({ false, true }) do
 		{ leftText = "Loaded food" }, { leftText = "Increases experience from kills by 5%" },
 	} }
 	state:event("GET_ITEM_INFO_RECEIVED", 2)
+	state:runTimers()
 	assert(frame.supplyText:GetText():find("5 servings, about 2h 30m", 1, true))
 	ns.optionsPanel:Show()
 	ns.RefreshFoodSupplyDisplay()
@@ -1557,7 +1861,9 @@ local auraComparisonReads = state.buffReads
 local unitAuraReads = state.auraReads
 ns.alertFrame.eatButton.scripts.OnEnter()
 assert(table.concat(GameTooltip.lines, " "):find("XP food: 5%; active XP buff: 3% (8m left).", 1, true))
-assert(state.bagReads == comparisonReads and state.buffReads == auraComparisonReads and state.auraReads == unitAuraReads)
+assert(state.bagReads == comparisonReads + 1 and state.buffReads == auraComparisonReads and state.auraReads == unitAuraReads)
+ns.alertFrame.eatButton.scripts.OnEnter()
+assert(state.bagReads == comparisonReads + 1 and state.buffReads == auraComparisonReads and state.auraReads == unitAuraReads)
 state.auras[1].expirationTime = state.now + 2 * 60
 state.buffTooltips[1] = { lines = {
 	{ leftText = "Well Fed" }, { leftText = "Increases experience from kills by 2%" },

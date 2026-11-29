@@ -76,7 +76,7 @@ local function setEatFood(frame, itemID, savePreference)
 	if InCombatLockdown and InCombatLockdown() then
 		return false
 	end
-	for _, food in ipairs(ns.GetAvailableFoods and ns.GetAvailableFoods() or {}) do
+	for _, food in ipairs(ns.GetUsableFoods and ns.GetUsableFoods() or {}) do
 		if food.itemID == itemID then
 			local macroText = "/use " .. food.itemName
 			frame.eatButton:SetAttribute("type", "macro")
@@ -99,8 +99,9 @@ function ns.RefreshSelectedFood()
 		or (InCombatLockdown and InCombatLockdown()) then
 		return
 	end
-	local foods = ns.GetAvailableFoods and ns.GetAvailableFoods() or {}
-	local selectedID = ns.db.selectedFoodItemID > 0 and ns.db.selectedFoodItemID or frame.selectedFoodID
+	local foods = ns.GetUsableFoods and ns.GetUsableFoods() or {}
+	local selectedID = ns.db.selectedFoodItemID > 0 and ns.db.selectedFoodItemID
+		or (foods[1] and foods[1].itemID)
 	local selectedAvailable = false
 	for _, food in ipairs(foods) do
 		if food.itemID == selectedID then
@@ -115,6 +116,7 @@ function ns.RefreshSelectedFood()
 	if selectedID then
 		setEatFood(frame, selectedID)
 	else
+		frame.selectedFoodID = nil
 		frame.eatButton:SetAttribute("type", nil)
 		frame.eatButton:SetAttribute("type1", nil)
 		frame.eatButton:SetAttribute("macrotext", nil)
@@ -134,8 +136,9 @@ local function showIconTooltip(frame)
 		for _, food in ipairs(ns.GetAvailableFoods and ns.GetAvailableFoods() or {}) do
 			if food.itemID == frame.selectedFoodID then
 				GameTooltip:AddLine(string.format("%s (%d%%) x%d", food.itemName, food.bonusPercent, food.count), 1, 1, 1, true)
-				if #food.stats > 0 then
-					GameTooltip:AddLine(table.concat(food.stats, ", "), 1, 1, 1, true)
+				local stats = ns.GetFoodStats(food)
+				if stats and #stats > 0 then
+					GameTooltip:AddLine(table.concat(stats, ", "), 1, 1, 1, true)
 				end
 				break
 			end
@@ -308,7 +311,7 @@ local function createAlertFrame()
 			if level ~= 1 then
 				return
 			end
-			local foods = ns.GetAvailableFoods and ns.GetAvailableFoods() or {}
+			local foods = ns.GetUsableFoods and ns.GetUsableFoods() or {}
 			for _, item in ipairs(foods) do
 				local food = item
 				local info = UIDropDownMenu_CreateInfo()
@@ -316,8 +319,9 @@ local function createAlertFrame()
 				if food.count > 1 then
 					info.text = info.text .. string.format(" x%d", food.count)
 				end
-				if #food.stats > 0 then
-					info.text = info.text .. " - " .. table.concat(food.stats, ", ")
+				local stats = ns.GetFoodStats(food)
+				if stats and #stats > 0 then
+					info.text = info.text .. " - " .. table.concat(stats, ", ")
 				end
 				info.checked = frame.selectedFoodID == food.itemID
 				info.func = function()
@@ -368,11 +372,17 @@ local function createAlertFrame()
 		if GameTooltip and GameTooltip:IsOwned(frame.eatButton) then GameTooltip:Hide() end
 		if CloseDropDownMenus then CloseDropDownMenus() end
 	end)
+	frame.glowUpdateElapsed = 0
 	frame:SetScript("OnUpdate", function(self, elapsed)
 		if ns.db.screenIconMode then
-			self.glowPhase = (self.glowPhase + elapsed) % 1.2
-			self.glowAlpha = 0.25 + 0.75 * (0.5 + 0.5 * math.cos(self.glowPhase * math.pi * 2 / 1.2))
-			self.iconGlow:SetAlpha(self.glowAlpha)
+			self.glowUpdateElapsed = self.glowUpdateElapsed + elapsed
+			if self.glowUpdateElapsed >= 1 / 30 then
+				local glowElapsed = self.glowUpdateElapsed
+				self.glowUpdateElapsed = 0
+				self.glowPhase = (self.glowPhase + glowElapsed) % 1.2
+				self.glowAlpha = 0.25 + 0.75 * (0.5 + 0.5 * math.cos(self.glowPhase * math.pi * 2 / 1.2))
+				self.iconGlow:SetAlpha(self.glowAlpha)
+			end
 		end
 		if not self.remaining then
 			return
@@ -438,13 +448,12 @@ function ns.ShowScreenAlert(message, isPreview, lowFoodStatusText, showFoodActio
 			frame.eatButton:Show()
 			frame.eatDropdownButton:Hide()
 		else
-			local foods = showFoodActions == false and {} or (ns.GetAvailableFoods and ns.GetAvailableFoods() or {})
+			local foods = showFoodActions == false and {} or (ns.GetUsableFoods and ns.GetUsableFoods() or {})
 			if #foods > 0 then
 				frame.hasFood = true
-				if not frame.selectedFoodID and ns.db.selectedFoodItemID > 0 then
-					frame.selectedFoodID = ns.db.selectedFoodItemID
-				end
-				if not frame.selectedFoodID or not setEatFood(frame, frame.selectedFoodID) then
+				local selectedID = ns.db.selectedFoodItemID > 0 and ns.db.selectedFoodItemID
+					or foods[1].itemID
+				if not setEatFood(frame, selectedID) then
 					setEatFood(frame, foods[1].itemID)
 				end
 				frame.eatButton:Show()
