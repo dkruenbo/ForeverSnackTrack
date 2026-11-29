@@ -3,13 +3,15 @@ local addonName, ns = ...
 local foodTooltipCache = {}
 local foodStatsCache = {}
 local cachedBagResult
+local cachedServingCount
+local carriedItemIDs
 local cachedQualifyingFoods
 local cachedFoodScanComplete = false
 local cachedFoodSupply
 local gourmandScanComplete = false
 local cachedGourmandRank
 
-local function tooltipFoodStats(tooltipData)
+local function buildStatDefinitions()
 	local definitions = {
 		{ label = "Str", localized = STAT_STRENGTH, itemMod = ITEM_MOD_STRENGTH_SHORT, fallback = "strength" },
 		{ label = "Agi", localized = STAT_AGILITY, itemMod = ITEM_MOD_AGILITY_SHORT, fallback = "agility" },
@@ -26,11 +28,6 @@ local function tooltipFoodStats(tooltipData)
 		{ label = "Fishing", fallback = "fishing" },
 		{ label = "Herb", fallback = "herbalism" },
 	}
-	local normalizedLines = {}
-	for _, line in ipairs(tooltipData and tooltipData.lines or {}) do
-		table.insert(normalizedLines, ns.NormalizeTooltipText(ns.TooltipLineText(line)))
-	end
-	local bonuses = {}
 	for _, definition in ipairs(definitions) do
 		local terms = {}
 		local function addTerm(candidate)
@@ -48,9 +45,27 @@ local function tooltipFoodStats(tooltipData)
 		for _, alias in ipairs(definition.aliases or {}) do
 			addTerm(alias)
 		end
+		definition.terms = terms
+	end
+	return definitions
+end
+
+local statDefinitions = buildStatDefinitions()
+function ns.GetFoodStats(food)
+	if foodStatsCache[food.itemID] then return foodStatsCache[food.itemID] end
+	local item = C_Container and C_Container.GetContainerItemInfo and C_Container.GetContainerItemInfo(food.bagID, food.slot)
+	if not item or item.itemID ~= food.itemID then return nil end
+	local tooltip = C_TooltipInfo and C_TooltipInfo.GetBagItem and C_TooltipInfo.GetBagItem(food.bagID, food.slot)
+	if not tooltip or ns.GetExperienceBonusPercent(tooltip) ~= food.bonusPercent then return nil end
+	local normalizedLines = {}
+	for _, line in ipairs(tooltip.lines) do
+		table.insert(normalizedLines, ns.NormalizeTooltipText(ns.TooltipLineText(line)))
+	end
+	local bonuses = {}
+	for _, definition in ipairs(statDefinitions) do
 		local found = false
 		for _, text in ipairs(normalizedLines) do
-			for _, term in ipairs(terms) do
+			for _, term in ipairs(definition.terms) do
 				local first, last = text:find(term, 1, true)
 				if first then
 					local before = text:sub(1, first - 1)
@@ -75,6 +90,7 @@ local function tooltipFoodStats(tooltipData)
 			end
 		end
 	end
+	foodStatsCache[food.itemID] = bonuses
 	return bonuses
 end
 
@@ -96,6 +112,7 @@ local function hasQualifyingFood()
 	end
 	cachedFoodSupply = nil
 	cachedFoodScanComplete = false
+	cachedServingCount = nil
 	if not C_Container or not C_Container.GetContainerNumSlots or not C_Container.GetContainerItemInfo then
 		return nil
 	end
@@ -103,6 +120,8 @@ local function hasQualifyingFood()
 	local unresolvedTooltip = false
 	local bestBonusPercent = 0
 	local qualifyingFoods = {}
+	local servingCount = 0
+	carriedItemIDs = {}
 	local bagCount = NUM_BAG_SLOTS or 0
 	for bagID = 0, bagCount do
 		local slotCount = C_Container.GetContainerNumSlots(bagID) or 0
@@ -110,6 +129,7 @@ local function hasQualifyingFood()
 			local itemInfo = C_Container.GetContainerItemInfo(bagID, slot)
 			local itemID = itemInfo and itemInfo.itemID
 			if itemID then
+				carriedItemIDs[itemID] = true
 				local isFood = foodItemType(itemID)
 				local bonusPercent = foodTooltipCache[itemID]
 				if isFood == nil then
@@ -117,14 +137,13 @@ local function hasQualifyingFood()
 					bonusPercent = nil
 				elseif not isFood then
 					bonusPercent = false
-				elseif bonusPercent == nil or (type(bonusPercent) == "number" and foodStatsCache[itemID] == nil) then
+				elseif bonusPercent == nil then
 					local tooltipData = C_TooltipInfo and C_TooltipInfo.GetBagItem
 						and C_TooltipInfo.GetBagItem(bagID, slot)
 					if tooltipData and type(tooltipData.lines) == "table" and #tooltipData.lines > 1 then
 						bonusPercent = ns.GetExperienceBonusPercent(tooltipData)
 						if type(bonusPercent) == "number" then
 							foodTooltipCache[itemID] = bonusPercent
-							foodStatsCache[itemID] = tooltipFoodStats(tooltipData)
 						elseif bonusPercent == false and ns.HasItemUseDescription(tooltipData) then
 							foodTooltipCache[itemID] = false
 						elseif bonusPercent == false then
@@ -163,9 +182,9 @@ local function hasQualifyingFood()
 							slot = slot,
 							bonusPercent = bonusPercent,
 							count = count,
-							stats = foodStatsCache[itemID] or {},
 						})
 					end
+					servingCount = servingCount + count
 				end
 			end
 		end
@@ -182,18 +201,24 @@ local function hasQualifyingFood()
 		return bestBonusPercent > 0 and bestBonusPercent or nil
 	end
 	cachedBagResult = bestBonusPercent > 0 and bestBonusPercent or false
+	cachedServingCount = servingCount
 	return cachedBagResult
 end
 
 function ns.InvalidateFoodBagScan(itemID)
+	if itemID then
+		foodTooltipCache[itemID] = nil
+		foodStatsCache[itemID] = nil
+		if carriedItemIDs and not carriedItemIDs[itemID] then return false end
+	else
+		carriedItemIDs = nil
+	end
+	cachedServingCount = nil
 	cachedBagResult = nil
 	cachedQualifyingFoods = nil
 	cachedFoodSupply = nil
 	cachedFoodScanComplete = false
-	if itemID then
-		foodTooltipCache[itemID] = nil
-		foodStatsCache[itemID] = nil
-	end
+	return true
 end
 
 function ns.ResetFoodCaches()
@@ -212,7 +237,8 @@ function ns.InvalidateFoodDuration()
 end
 
 function ns.ScanQualifyingFood()
-	return hasQualifyingFood()
+	local food = hasQualifyingFood()
+	return food, cachedServingCount
 end
 
 function ns.GetAvailableFoods()
@@ -221,6 +247,23 @@ function ns.GetAvailableFoods()
 		hasQualifyingFood()
 	end
 	return cachedQualifyingFoods or {}
+end
+
+function ns.GetUsableFoods()
+	local foods = ns.GetAvailableFoods()
+	local questAPI = C_QuestLog and C_QuestLog.IsOnQuest
+	local questKnown, onQuest = false, nil
+	if type(questAPI) == "function" then
+		questKnown, onQuest = pcall(questAPI, 619)
+		questKnown = questKnown and type(onQuest) == "boolean"
+	end
+	local usableFoods = {}
+	for _, food in ipairs(foods) do
+		if food.itemID ~= 4457 or (questKnown and (not onQuest or food.count > 10)) then
+			table.insert(usableFoods, food)
+		end
+	end
+	return usableFoods
 end
 
 local function traitValue(api, ...)

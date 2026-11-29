@@ -21,6 +21,7 @@ local defaults = {
 }
 
 local auraTooltipCache = {}
+local auraTooltipCacheDirty = false
 local cachedBuffStatus
 local tooltipCacheTime
 local lastReminderTime
@@ -50,6 +51,7 @@ local uppercaseToLowercase = {
 
 local function normalizeTooltipText(text)
 	text = text:lower()
+	if not text:find("[\128-\255]") then return text end
 	for uppercase, lowercase in pairs(uppercaseToLowercase) do
 		text = text:gsub(uppercase, lowercase)
 	end
@@ -99,7 +101,7 @@ local function distanceToTerms(text, terms, percentStart, percentEnd)
 end
 
 local function tooltipLineText(line)
-	return table.concat({ line.leftText or "", line.rightText or "" }, " ")
+	return (line.leftText or "") .. " " .. (line.rightText or "")
 end
 ns.TooltipLineText = tooltipLineText
 
@@ -391,7 +393,7 @@ local function hasExperienceBuff(requiredBonusPercent)
 			if unresolvedTooltip and not (requiredBonusPercent and bestBonusPercent >= requiredBonusPercent) then
 				return nil, bestExpirationTime, bestSpellID, knownBonusPercent
 			end
-			return knownBonusPercent or false, bestExpirationTime, bestSpellID, knownBonusPercent
+			return knownBonusPercent or false, bestExpirationTime, bestSpellID, knownBonusPercent, not unresolvedTooltip
 		end
 
 		local bonusPercent = aura.spellId and auraTooltipCache[aura.spellId]
@@ -444,8 +446,9 @@ local flightSuppressed = false
 local flightTicker
 
 local function isPlayerFlying()
-	return IsFlying and IsFlying() or false
+	return (IsFlying and IsFlying()) or (UnitOnTaxi and UnitOnTaxi("player")) or false
 end
+ns.IsPlayerFlying = isPlayerFlying
 
 function ns.IsPlayerMoving()
 	if type(GetUnitSpeed) ~= "function" then
@@ -471,17 +474,14 @@ local function updateFlightSuppression()
 	if not ns.db then
 		return
 	end
-	if ns.IsPlayerMoving() and ns.InterruptSleepingBagRest then
+	local flying = isPlayerFlying()
+	if ns.IsSleepingBagRestActive() and (not ns.db.trackSleepingBagBuff or flying
+		or not (IsResting and IsResting()) or ns.IsPlayerMoving()) then
 		ns.InterruptSleepingBagRest()
 	end
-	if isPlayerFlying() then
+	if flying then
 		flightSuppressed = true
-		if ns.InterruptSleepingBagRest then
-			ns.InterruptSleepingBagRest()
-		elseif ns.HideSleepingBagTimeline then
-			ns.HideSleepingBagTimeline()
-		end
-		if ns.HideScreenAlert then
+		if ns.alertFrame and ns.alertFrame:IsShown() then
 			ns.HideScreenAlert()
 		end
 	elseif flightSuppressed then
@@ -549,20 +549,23 @@ local function sendReminder(message, useCustomScreenMessage, lowFoodStatusText, 
 	return sent
 end
 
-function ns.Scan()
+function ns.Scan(reason)
 	if not ns.db then
 		return
 	end
+	local previousBuff = reason == "inventory" and cachedBuffStatus
 	cachedBuffStatus = nil
 	local now = GetTime()
 	local playerLevel = UnitLevel and UnitLevel("player")
-	local sleepingBagEnabled = ns.db.trackSleepingBagBuff and ns.db.screenAlerts
-		and not (type(playerLevel) == "number" and playerLevel >= 60)
-	local sleepingBagStatus = ns.db.trackSleepingBagBuff and ns.GetSleepingBagStatus()
+	local levelCapped = type(playerLevel) == "number" and playerLevel >= 60
+	local inCombat = UnitAffectingCombat and UnitAffectingCombat("player")
+	local sleepingBagEnabled = ns.db.trackSleepingBagBuff and not levelCapped and not inCombat
+	local sleepingBagStatus = sleepingBagEnabled and (ns.db.screenAlerts or ns.db.chatAlerts)
+		and ns.GetSleepingBagStatus()
 	if ns.UpdateSleepingBagTimeline then
-		ns.UpdateSleepingBagTimeline(sleepingBagStatus, sleepingBagEnabled)
+		ns.UpdateSleepingBagTimeline(sleepingBagStatus, sleepingBagEnabled and ns.db.screenAlerts)
 	end
-	if type(playerLevel) == "number" and playerLevel >= 60 then
+	if levelCapped then
 		lastReminderTime = nil
 		reminderState = nil
 		dismissedReminderState = nil
@@ -578,7 +581,7 @@ function ns.Scan()
 		end
 		return
 	end
-	if UnitAffectingCombat and UnitAffectingCombat("player") then
+	if inCombat then
 		if ns.HideScreenAlert then
 			ns.HideScreenAlert()
 		end
@@ -596,11 +599,16 @@ function ns.Scan()
 
 	if not tooltipCacheTime or now - tooltipCacheTime >= 60 then
 		ns.ResetFoodCaches()
-		auraTooltipCache = {}
+		auraTooltipCacheDirty = true
 		tooltipCacheTime = now
+		previousBuff = nil
+	end
+	if auraTooltipCacheDirty then
+		auraTooltipCache = {}
+		auraTooltipCacheDirty = false
 	end
 
-	local hasFood = ns.ScanQualifyingFood()
+	local hasFood, servingCount = ns.ScanQualifyingFood()
 	local requiredBonusPercent = type(hasFood) == "number" and hasFood or nil
 	local sleepingBagReminder = ns.db.trackSleepingBagBuff
 		and ns.GetSleepingBagReminder(sleepingBagStatus, now)
@@ -611,12 +619,27 @@ function ns.Scan()
 	end
 	local hasBuff, buffExpirationTime, buffSpellID, knownBuffPercent
 	if hasFood or ns.db.remindWhenNoFood or lowFoodThreshold > 0 or ns.db.buffExpiryWarningMinutes > 0 then
-		hasBuff, buffExpirationTime, buffSpellID, knownBuffPercent = hasExperienceBuff(requiredBonusPercent)
-		cachedBuffStatus = {
-			complete = hasBuff ~= nil,
-			bonusPercent = type(hasBuff) == "number" and hasBuff or nil,
-			expirationTime = buffExpirationTime,
-		}
+		if previousBuff and previousBuff.reusable and servingCount and previousBuff.servingCount
+			and servingCount >= previousBuff.servingCount and previousBuff.food == hasFood and (not previousBuff.expirationTime
+			or previousBuff.expirationTime <= 0 or previousBuff.expirationTime > now) then
+			cachedBuffStatus = previousBuff
+			previousBuff.servingCount = servingCount
+			knownBuffPercent = previousBuff.bonusPercent
+			hasBuff = knownBuffPercent or false
+			buffExpirationTime, buffSpellID = previousBuff.expirationTime, previousBuff.spellID
+		else
+			local reusable
+			hasBuff, buffExpirationTime, buffSpellID, knownBuffPercent, reusable = hasExperienceBuff(requiredBonusPercent)
+			cachedBuffStatus = {
+				complete = hasBuff ~= nil,
+				bonusPercent = type(hasBuff) == "number" and hasBuff or nil,
+				expirationTime = buffExpirationTime,
+				spellID = buffSpellID,
+				food = hasFood,
+				servingCount = servingCount,
+				reusable = reusable and (hasBuff == false or type(buffExpirationTime) == "number"),
+			}
+		end
 	end
 	warnAboutBuffExpiry(knownBuffPercent or (type(hasBuff) == "number" and hasBuff),
 		buffExpirationTime, buffSpellID, now)
@@ -895,23 +918,28 @@ end
 
 local eventFrame = CreateFrame("Frame")
 
+local itemInfoPending = false
+local function refreshItemInfo()
+	itemInfoPending = false
+	ns.Scan("inventory")
+	if ns.RefreshSelectedFood then ns.RefreshSelectedFood() end
+	if ns.RefreshFoodSupplyDisplay then ns.RefreshFoodSupplyDisplay() end
+end
+
+local function refreshAuras()
+	auraScanPending = false
+	ns.Scan()
+	if ns.RefreshFoodSupplyDisplay then ns.RefreshFoodSupplyDisplay() end
+end
+
 local function scheduleAuraScan()
-	local function scanAndRefresh()
-		ns.Scan()
-		if ns.RefreshFoodSupplyDisplay then ns.RefreshFoodSupplyDisplay() end
-	end
+	if auraScanPending then return end
 	if not C_Timer or not C_Timer.After then
-		scanAndRefresh()
-		return
-	end
-	if auraScanPending then
+		refreshAuras()
 		return
 	end
 	auraScanPending = true
-	C_Timer.After(0.5, function()
-		auraScanPending = false
-		scanAndRefresh()
-	end)
+	C_Timer.After(0.5, refreshAuras)
 end
 
 eventFrame:RegisterEvent("ADDON_LOADED")
@@ -928,6 +956,7 @@ eventFrame:RegisterEvent("PLAYER_UNGHOST")
 eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
 eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
 eventFrame:RegisterEvent("BAG_UPDATE_DELAYED")
+eventFrame:RegisterEvent("QUEST_LOG_UPDATE")
 pcall(eventFrame.RegisterEvent, eventFrame, "BAG_UPDATE_COOLDOWN")
 eventFrame:RegisterEvent("GET_ITEM_INFO_RECEIVED")
 if eventFrame.RegisterUnitEvent then
@@ -956,6 +985,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 			ns.InitializeOptions()
 		end
 	elseif event == "PLAYER_LOGIN" then
+		ns.InvalidateSleepingBagLocation()
 		ns.InvalidateFoodBagScan()
 		ns.InvalidateFoodDuration()
 		if C_Timer and C_Timer.NewTicker then
@@ -979,12 +1009,16 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 		end
 		ns.Scan()
 	elseif event == "BAG_UPDATE_DELAYED" then
+		ns.InvalidateSleepingBagLocation()
 		ns.InvalidateFoodBagScan()
-		ns.Scan()
+		ns.Scan("inventory")
 		if ns.RefreshSelectedFood then ns.RefreshSelectedFood() end
 	elseif event == "BAG_UPDATE_COOLDOWN" then
-		ns.Scan()
+		ns.ScheduleSleepingBagCooldownCheck()
+	elseif event == "QUEST_LOG_UPDATE" then
+		if ns.RefreshSelectedFood then ns.RefreshSelectedFood() end
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		ns.InvalidateSleepingBagLocation()
 		if ns.ResetSleepingBagTrackingState then ns.ResetSleepingBagTrackingState() end
 		ns.InvalidateFoodBagScan()
 		ns.InvalidateFoodDuration()
@@ -994,7 +1028,7 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 	elseif event == "PLAYER_MOUNT_DISPLAY_CHANGED" or event == "PLAYER_STOPPED_MOVING" then
 		updateFlightSuppression()
 	elseif event == "PLAYER_STARTED_MOVING" then
-		if ns.InterruptSleepingBagRest then ns.InterruptSleepingBagRest() end
+		if ns.IsSleepingBagRestActive() then ns.InterruptSleepingBagRest() end
 		updateFlightSuppression()
 	elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
 		if arg1 == "player" and arg3 == 429961 and ns.RecordSleepingBagPlacement then
@@ -1020,18 +1054,25 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 		end
 	elseif event == "PLAYER_REGEN_ENABLED" or event == "PLAYER_UPDATE_RESTING" then
 		ns.Scan()
+		if event == "PLAYER_REGEN_ENABLED" and ns.RefreshSelectedFood then ns.RefreshSelectedFood() end
 	elseif event == "UNIT_AURA" then
 		if arg1 == "player" then
-			auraTooltipCache = {}
+			auraTooltipCacheDirty = true
 			cachedBuffStatus = nil
 			scheduleAuraScan()
 		end
 	elseif event == "GET_ITEM_INFO_RECEIVED" then
-		ns.InvalidateFoodBagScan(arg1)
-		ns.Scan()
-		if ns.RefreshSelectedFood then ns.RefreshSelectedFood() end
+		if not ns.InvalidateFoodBagScan(arg1) then return end
+		if not itemInfoPending then
+			if C_Timer and C_Timer.After then
+				itemInfoPending = true
+				C_Timer.After(0.5, refreshItemInfo)
+			else
+				refreshItemInfo()
+			end
+		end
 	end
-	if ns.RefreshFoodSupplyDisplay and (event == "BAG_UPDATE_DELAYED" or event == "GET_ITEM_INFO_RECEIVED"
+	if ns.RefreshFoodSupplyDisplay and (event == "BAG_UPDATE_DELAYED"
 		or event == "TRAIT_CONFIG_UPDATED" or event == "TRAIT_CONFIG_LIST_UPDATED"
 		or event == "PLAYER_ENTERING_WORLD" or event == "PLAYER_LOGIN") then
 		ns.RefreshFoodSupplyDisplay()
