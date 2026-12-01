@@ -15,6 +15,7 @@ local defaults = {
 	screenDuration = 0,
 	screenScale = 1,
 	screenIconMode = false,
+	iconGlowMode = "outside",
 	selectedFoodItemID = 0,
 	alertOffsetX = 0,
 	alertOffsetY = 120,
@@ -182,6 +183,10 @@ local function initializeSettings()
 		end
 	end
 
+	local glow = ForeverSnackTrackCharDB.iconGlowMode
+	if glow ~= "off" and glow ~= "inside" and glow ~= "outside" then
+		ForeverSnackTrackCharDB.iconGlowMode = defaults.iconGlowMode
+	end
 	ForeverSnackTrackCharDB.reminderMinutes = math.max(1,
 		math.min(60, math.floor(ForeverSnackTrackCharDB.reminderMinutes)))
 	local lowFoodThreshold = ForeverSnackTrackCharDB.lowFoodThreshold
@@ -549,6 +554,13 @@ local function sendReminder(message, useCustomScreenMessage, lowFoodStatusText, 
 	return sent
 end
 
+local loginBagCheckAfter
+local awaitingInitialWorld
+
+local function retryLoginBagCheck()
+	if loginBagCheckAfter and not awaitingInitialWorld and ns.db.trackSleepingBagBuff then ns.Scan() end
+end
+
 function ns.Scan(reason)
 	if not ns.db then
 		return
@@ -610,7 +622,11 @@ function ns.Scan(reason)
 
 	local hasFood, servingCount = ns.ScanQualifyingFood()
 	local requiredBonusPercent = type(hasFood) == "number" and hasFood or nil
-	local sleepingBagReminder = ns.db.trackSleepingBagBuff
+	if loginBagCheckAfter and sleepingBagStatus and sleepingBagStatus.auraComplete
+		and (sleepingBagStatus.auraPresent or (not awaitingInitialWorld and now >= loginBagCheckAfter)) then
+		loginBagCheckAfter = nil
+	end
+	local sleepingBagReminder = not loginBagCheckAfter and ns.db.trackSleepingBagBuff
 		and ns.GetSleepingBagReminder(sleepingBagStatus, now)
 	local lowFoodThreshold = ns.db.lowFoodThreshold
 	local foodSupply = lowFoodThreshold > 0 and ns.GetFoodSupply() or nil
@@ -985,6 +1001,8 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 			ns.InitializeOptions()
 		end
 	elseif event == "PLAYER_LOGIN" then
+		awaitingInitialWorld = ns.db.trackSleepingBagBuff
+		loginBagCheckAfter = awaitingInitialWorld and GetTime() or nil
 		ns.InvalidateSleepingBagLocation()
 		ns.InvalidateFoodBagScan()
 		ns.InvalidateFoodDuration()
@@ -1018,6 +1036,13 @@ eventFrame:SetScript("OnEvent", function(_, event, arg1, arg2, arg3)
 	elseif event == "QUEST_LOG_UPDATE" then
 		if ns.RefreshSelectedFood then ns.RefreshSelectedFood() end
 	elseif event == "PLAYER_ENTERING_WORLD" then
+		if awaitingInitialWorld then
+			awaitingInitialWorld = false
+			loginBagCheckAfter = GetTime() + 2
+			if ns.db.trackSleepingBagBuff and C_Timer and C_Timer.After then
+				C_Timer.After(2, retryLoginBagCheck)
+			end
+		end
 		ns.InvalidateSleepingBagLocation()
 		if ns.ResetSleepingBagTrackingState then ns.ResetSleepingBagTrackingState() end
 		ns.InvalidateFoodBagScan()

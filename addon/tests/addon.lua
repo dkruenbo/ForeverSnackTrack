@@ -504,6 +504,40 @@ do
 	assert(state.auraReads == reads)
 end
 
+do
+	local ns, state = setup({ trackSleepingBagBuff = true })
+	state.items = { { bagID = 0, slot = 1, itemID = 211527, stackCount = 1 } }
+	state.itemTypes[211527] = { 15, 0 }
+	C_Item.GetItemCooldown = function() return 0, 0, 1 end
+	state:event("PLAYER_LOGIN")
+	state:event("PLAYER_ENTERING_WORLD", true, false)
+	state:event("BAG_UPDATE_DELAYED")
+	assert(state.chats == 0 and not (ns.alertFrame and ns.alertFrame:IsShown()), "premature login bag reminder")
+	state.auras = { { spellId = 429959, expirationTime = state.now + 7200 } }
+	state:runExpiryTimer()
+	assert(state.chats == 0 and not ns.GetSleepingBagStatus().auraComplete)
+	state.auras = { { spellId = 429959, applications = 3, expirationTime = state.now + 7200 } }
+	state:event("UNIT_AURA", "player")
+	state:runTimers()
+	assert(state.chats == 0 and not (ns.alertFrame and ns.alertFrame:IsShown()))
+	state.auras = {}
+	state:event("UNIT_AURA", "player")
+	state:runTimers()
+	assert(state.chats == 1 and ns.alertFrame:IsShown())
+end
+
+do
+	local ns, state = setup({ trackSleepingBagBuff = true })
+	state.items = { { bagID = 0, slot = 1, itemID = 211527, stackCount = 1 } }
+	state.itemTypes[211527] = { 15, 0 }
+	C_Item.GetItemCooldown = function() return 0, 0, 1 end
+	state:event("PLAYER_LOGIN")
+	state:event("PLAYER_ENTERING_WORLD", false, true)
+	assert(state.chats == 0 and state.expiryTimer.delay == 2)
+	state:runExpiryTimer()
+	assert(state.chats == 1 and ns.alertFrame:IsShown())
+end
+
 local accountColor = { r = 0.2, g = 0.3, b = 0.4 }
 local accountSettings = { chatAlerts = false, reminderMinutes = 4, screenColor = accountColor }
 local migratedNs = setup(nil, accountSettings)
@@ -1707,6 +1741,31 @@ local glow = ns.alertFrame.iconGlow
 assert(glow.texCoord[1] == 0.15 and glow.texCoord[2] == 0.85)
 assert(glow.texCoord[3] == 0.15 and glow.texCoord[4] == 0.85)
 assert(glow.point[4] > 0 and glow.point[5] < 0)
+do
+	local panel, frame = ns.optionsPanel, ns.alertFrame
+	local function selectGlow(index, label)
+		ToggleDropDownMenu(1, nil, panel.glowDropdown)
+		local entry = assert(state.menuEntries[index])
+		assert(entry.text == label)
+		entry.func()
+	end
+	assert(ns.db.iconGlowMode == "outside" and panel.glowDropdown:IsShown())
+	local remaining = frame.remaining
+	selectGlow(2, "Inside")
+	assert(glow:IsShown() and glow.point[4] == 0 and glow.point[5] == 0 and frame.remaining == remaining)
+	selectGlow(1, "Off")
+	local phase = frame.glowPhase
+	frame.scripts.OnUpdate(frame, 0.1)
+	assert(not glow:IsShown() and frame.glowPhase == phase and frame.remaining < remaining)
+	panel.iconCheckbox:SetChecked(false)
+	panel.iconCheckbox.scripts.OnClick(panel.iconCheckbox)
+	assert(not panel.glowDropdown:IsShown() and not panel.glowLabel:IsShown())
+	panel.iconCheckbox:SetChecked(true)
+	panel.iconCheckbox.scripts.OnClick(panel.iconCheckbox)
+	assert(panel.glowDropdown:IsShown() and ns.db.iconGlowMode == "off" and not glow:IsShown())
+	selectGlow(3, "Outside")
+	assert(glow:IsShown() and glow.point[4] == 14 and glow.point[5] == -14 and state.chats == 1)
+end
 local originalPairs = pairs
 local originalItemInfo = C_Container.GetContainerItemInfo
 pairs = function(value)
