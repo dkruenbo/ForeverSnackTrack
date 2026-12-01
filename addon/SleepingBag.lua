@@ -203,7 +203,8 @@ function ns.GetSleepingBagStatus()
 	local cooldownReady, cooldownRemaining = getSleepingBagCooldown(bagID, slot)
 	lastCooldownReady = cooldownReady
 	local aura, auraDataComplete = getWellRestedAura()
-	local stacks = aura and (aura.applications or aura.charges) or 0
+	local stacks = 0
+	if aura then stacks = aura.applications or aura.charges end
 	if type(stacks) ~= "number" then
 		stacks = nil
 	end

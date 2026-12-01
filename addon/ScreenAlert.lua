@@ -38,10 +38,16 @@ local function updateAlertAppearance(frame, preservePosition)
 	if iconMode then
 		local icon = frame.alertKind == "sleeping-bag" and ns.GetSleepingBagIcon and ns.GetSleepingBagIcon()
 		frame.iconTexture:SetTexture(icon or "Interface\\Icons\\INV_Misc_Food_15")
-		frame.iconGlow:Show()
-	else
-		frame.iconGlow:Hide()
+		local mode = ns.db.iconGlowMode
+		if mode ~= "off" and frame.appliedGlowMode ~= mode then
+			local outset = mode == "outside" and 14 or 0
+			frame.iconGlow:ClearAllPoints()
+			frame.iconGlow:SetPoint("TOPLEFT", frame.eatButton, "TOPLEFT", -outset, outset)
+			frame.iconGlow:SetPoint("BOTTOMRIGHT", frame.eatButton, "BOTTOMRIGHT", outset, -outset)
+			frame.appliedGlowMode = mode
+		end
 	end
+	frame.iconGlow:SetShown(iconMode and ns.db.iconGlowMode ~= "off")
 	frame.eatButton:ClearAllPoints()
 	if iconMode then
 		frame.eatButton:SetAllPoints(frame)
@@ -269,8 +275,6 @@ local function createAlertFrame()
 	frame.iconTexture:SetPoint("BOTTOMRIGHT", frame.eatButton, "BOTTOMRIGHT", -4, 4)
 	frame.iconTexture:SetTexture("Interface\\Icons\\INV_Misc_Food_15")
 	frame.iconGlow = frame.eatButton:CreateTexture(nil, "OVERLAY", nil, 1)
-	frame.iconGlow:SetPoint("TOPLEFT", frame.eatButton, "TOPLEFT", -14, 14)
-	frame.iconGlow:SetPoint("BOTTOMRIGHT", frame.eatButton, "BOTTOMRIGHT", 14, -14)
 	frame.iconGlow:SetTexture("Interface\\Buttons\\UI-ActionButton-Border")
 	frame.iconGlow:SetTexCoord(0.15, 0.85, 0.15, 0.85)
 	frame.iconGlow:SetBlendMode("ADD")
@@ -374,7 +378,7 @@ local function createAlertFrame()
 	end)
 	frame.glowUpdateElapsed = 0
 	frame:SetScript("OnUpdate", function(self, elapsed)
-		if ns.db.screenIconMode then
+		if ns.db.screenIconMode and ns.db.iconGlowMode ~= "off" then
 			self.glowUpdateElapsed = self.glowUpdateElapsed + elapsed
 			if self.glowUpdateElapsed >= 1 / 30 then
 				local glowElapsed = self.glowUpdateElapsed

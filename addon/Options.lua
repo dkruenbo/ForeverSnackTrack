@@ -15,6 +15,19 @@ local function makeSectionLabel(parent, label, y)
 	return sectionLabel
 end
 
+local glowLabels = { off = L.iconGlowOff, inside = L.iconGlowInside, outside = L.iconGlowOutside }
+
+local function refreshGlowOption(panel)
+	panel.glowLabel:SetShown(ns.db.screenIconMode)
+	panel.glowDropdown:SetShown(ns.db.screenIconMode)
+	if UIDropDownMenu_SetSelectedValue then
+		UIDropDownMenu_SetSelectedValue(panel.glowDropdown, ns.db.iconGlowMode)
+	end
+	if UIDropDownMenu_SetText then
+		UIDropDownMenu_SetText(panel.glowDropdown, glowLabels[ns.db.iconGlowMode])
+	end
+end
+
 local function refreshOptions()
 	local panel = ns.optionsPanel
 	if not panel or not ns.db then
@@ -24,6 +37,7 @@ local function refreshOptions()
 	panel.chatCheckbox:SetChecked(ns.db.chatAlerts)
 	panel.screenCheckbox:SetChecked(ns.db.screenAlerts)
 	panel.iconCheckbox:SetChecked(ns.db.screenIconMode)
+	refreshGlowOption(panel)
 	panel.noFoodCheckbox:SetChecked(ns.db.remindWhenNoFood)
 	panel.sleepingBagCheckbox:SetChecked(ns.db.trackSleepingBagBuff)
 	panel.restingCheckbox:SetChecked(ns.db.remindWhileResting)
@@ -80,6 +94,7 @@ function ns.InitializeOptions()
 	panel.iconCheckbox:SetPoint("TOPLEFT", panel, "TOPLEFT", 340, -135)
 	panel.iconCheckbox:SetScript("OnClick", function(self)
 		ns.db.screenIconMode = self:GetChecked()
+		refreshGlowOption(panel)
 		ns.RefreshAlertMode()
 	end)
 	panel.sleepingBagCheckbox = makeCheckbox(panel, "ForeverSnackTrackSleepingBagCheckbox",
@@ -253,6 +268,30 @@ function ns.InitializeOptions()
 	durationLabel:SetPoint("TOPLEFT", panel.messageBox, "BOTTOMLEFT", 0, -24)
 	durationLabel:SetText(ns.db.screenDuration == 0 and L.screenDurationUnlimited
 		or string.format(L.screenDuration, ns.db.screenDuration))
+
+	panel.glowLabel = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlight")
+	panel.glowLabel:SetText(L.iconGlow)
+	panel.glowDropdown = CreateFrame("Frame", "ForeverSnackTrackGlowDropdown", panel, "UIDropDownMenuTemplate")
+	panel.glowDropdown:SetPoint("LEFT", _G["ForeverSnackTrackIconCheckboxText"], "RIGHT", -4, 0)
+	panel.glowLabel:SetPoint("BOTTOMLEFT", panel.glowDropdown, "TOPLEFT", 16, 0)
+	if UIDropDownMenu_SetWidth then UIDropDownMenu_SetWidth(panel.glowDropdown, 105) end
+	if UIDropDownMenu_Initialize and UIDropDownMenu_CreateInfo and UIDropDownMenu_AddButton then
+		UIDropDownMenu_Initialize(panel.glowDropdown, function(_, level)
+			for _, value in ipairs({ "off", "inside", "outside" }) do
+				local mode = value
+				local info = UIDropDownMenu_CreateInfo()
+				info.text, info.value = glowLabels[mode], mode
+				info.checked = ns.db.iconGlowMode == mode
+				info.func = function()
+					if not ns.db.screenIconMode then return end
+					ns.db.iconGlowMode = mode
+					refreshGlowOption(panel)
+					ns.RefreshAlertMode()
+				end
+				UIDropDownMenu_AddButton(info, level)
+			end
+		end)
+	end
 
 	panel.durationSlider = CreateFrame("Slider", "ForeverSnackTrackDurationSlider", panel, "OptionsSliderTemplate")
 	panel.durationSlider:SetPoint("TOPLEFT", durationLabel, "BOTTOMLEFT", 0, -12)

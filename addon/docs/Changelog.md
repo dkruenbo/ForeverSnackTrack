@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.17 - 2026-12-01
+
+### Player-facing
+
+- In icon mode, choose Off, Inside, or Outside for the reminder glow. Outside keeps the existing look; the choice is saved per character.
+- Recheck Well-Rested after entering the world instead of immediately prompting to use the Sleeping Bag when login aura data is empty or missing its stack count.
+
 ## 1.0.16 - 2026-11-29
 
 ### Player-facing
